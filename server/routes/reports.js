@@ -8,6 +8,7 @@ import {
   extractReportData,
   generateTrendInsights,
 } from '../services/geminiExtractor.js';
+import { normalizeBiomarkerName } from '../utils/normalizeBiomarker.js';
 
 const router = express.Router();
 
@@ -131,8 +132,15 @@ router.post('/save', async (req, res) => {
             ? null
             : Number(t.maxNormal);
 
+        const incomingTestName = t.testName.trim();
+        const rawTestName =
+          typeof t.rawTestName === 'string' && t.rawTestName.trim() !== ''
+            ? t.rawTestName.trim()
+            : incomingTestName;
+
         cleanedTests.push({
-          testName: t.testName.trim(),
+          testName: normalizeBiomarkerName(incomingTestName),
+          rawTestName,
           value,
           unit: typeof t.unit === 'string' ? t.unit.trim() : '',
           minNormal: Number.isFinite(minNormal) ? minNormal : null,
@@ -161,6 +169,9 @@ router.post('/save', async (req, res) => {
 
 // GET /api/reports/tests
 // Returns unique test names for the logged-in user with latest value, unit, minNormal, maxNormal, and reportDate.
+// Read-time safety: legacy reports saved before biomarker normalization have no `rawTestName` and keep their
+// original `testName` untouched (no automatic DB migration/mutation). Existing documents continue to group
+// case-insensitively by `testName` without throwing.
 router.get('/tests', async (req, res) => {
   try {
     const userObjectId = new mongoose.Types.ObjectId(req.user.id);
@@ -323,7 +334,13 @@ router.get('/', async (req, res) => {
       hospitalName: report.hospitalName || '',
       reportDate: formatDateOnly(report.reportDate),
       testCount: Array.isArray(report.tests) ? report.tests.length : 0,
-      tests: Array.isArray(report.tests) ? report.tests : [],
+      tests: Array.isArray(report.tests)
+        ? report.tests.map((t) => ({
+            ...t,
+            // Read-time fallback so legacy records saved before normalization still expose a predictable lineage field.
+            rawTestName: t.rawTestName || t.testName || '',
+          }))
+        : [],
       createdAt: report.createdAt,
     }));
 

@@ -1,4 +1,5 @@
 import { GoogleGenAI, Type } from '@google/genai';
+import { normalizeBiomarkerName } from '../utils/normalizeBiomarker.js';
 
 const ALLOWED_MIME_TYPES = new Set([
   'application/pdf',
@@ -237,8 +238,10 @@ export async function extractReportData(fileBuffer, mimeType) {
         .map((t) => {
           const value = Number(t.value);
           if (!Number.isFinite(value)) return null;
+          const rawTestName = t.testName.trim();
           return {
-            testName: t.testName.trim(),
+            testName: normalizeBiomarkerName(rawTestName),
+            rawTestName,
             value,
             unit: typeof t.unit === 'string' ? t.unit.trim() : '',
             minNormal: toFiniteNumberOrNull(t.minNormal),

@@ -19,8 +19,8 @@ import {
 import { Link, useLocation } from 'react-router-dom';
 import {
   Area,
-  AreaChart,
   CartesianGrid,
+  ComposedChart,
   Line,
   LineChart,
   ReferenceArea,
@@ -32,6 +32,7 @@ import {
 } from 'recharts';
 import { useToast } from '../context/ToastContext.jsx';
 import api, { getApiErrorMessage } from '../services/api.js';
+import { computeTrendForecast } from '../utils/linearRegression.js';
 
 const PRIORITY_TESTS = [
   'fasting blood sugar',
@@ -202,13 +203,46 @@ function sortTestsByPriority(list) {
 function CustomTooltip({ active, payload }) {
   if (!active || !payload || payload.length === 0) return null;
   const point = payload[0].payload;
-  const status = getValueStatus(point.value, point.minNormal, point.maxNormal);
+
+  if (point.isForecast) {
+    return (
+      <div className="min-w-[230px] rounded-xl border border-slate-300 bg-white p-3.5 shadow-xl shadow-slate-900/5">
+        <div className="flex items-start justify-between gap-3">
+          <p className="text-lg font-bold leading-tight text-slate-900">
+            {point.forecast}{' '}
+            {point.unit && <span className="text-xs font-medium text-slate-500">{point.unit}</span>}
+          </p>
+          <span className="inline-flex shrink-0 items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-300">
+            +3 mo Forecast
+          </span>
+        </div>
+
+        <div className="mt-2.5 space-y-1.5 border-t border-slate-100 pt-2.5 text-xs text-slate-600">
+          <div className="flex items-center gap-1.5">
+            <Calendar className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <span className="font-semibold text-slate-700">{point.fullDate}</span>
+          </div>
+          <p className="text-[11px] text-slate-500">Projected linear trendline estimate</p>
+          {(point.minNormal !== null && point.minNormal !== undefined) ||
+          (point.maxNormal !== null && point.maxNormal !== undefined) ? (
+            <p className="pt-0.5 text-[11px] text-slate-400">
+              Reference: {formatRangeLabel(point.minNormal, point.maxNormal, point.unit)}
+            </p>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
+  const displayValue = point.actual !== undefined ? point.actual : point.value;
+  if (displayValue === undefined || displayValue === null) return null;
+  const status = getValueStatus(displayValue, point.minNormal, point.maxNormal);
 
   return (
     <div className="min-w-[230px] rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-xl shadow-slate-900/5">
       <div className="flex items-start justify-between gap-3">
         <p className="text-lg font-bold leading-tight text-slate-900">
-          {point.value}{' '}
+          {displayValue}{' '}
           {point.unit && <span className="text-xs font-medium text-slate-500">{point.unit}</span>}
         </p>
         <span
@@ -227,6 +261,12 @@ function CustomTooltip({ active, payload }) {
           <Building2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
           <span className="truncate">{point.hospitalName || 'Lab not specified'}</span>
         </div>
+        {point.trend !== undefined && point.trend !== null && (
+          <p className="pt-0.5 text-[11px] text-slate-500">
+            Trendline: {point.trend}
+            {point.unit ? ` ${point.unit}` : ''}
+          </p>
+        )}
         {(point.minNormal !== null && point.minNormal !== undefined) ||
         (point.maxNormal !== null && point.maxNormal !== undefined) ? (
           <p className="pt-0.5 text-[11px] text-slate-400">
@@ -241,8 +281,27 @@ function CustomTooltip({ active, payload }) {
 function StatusDot(props) {
   const { cx, cy, payload } = props;
   if (cx === undefined || cy === undefined || !payload) return null;
-  const { dotColor } = getValueStatus(payload.value, payload.minNormal, payload.maxNormal);
+  if (payload.isForecast) return null;
+  const val = payload.actual !== undefined ? payload.actual : payload.value;
+  if (val === undefined || val === null) return null;
+  const { dotColor } = getValueStatus(val, payload.minNormal, payload.maxNormal);
   return <circle cx={cx} cy={cy} r={5} fill={dotColor} stroke="#ffffff" strokeWidth={2} />;
+}
+
+function ForecastEndDot(props) {
+  const { cx, cy, payload } = props;
+  if (cx === undefined || cy === undefined || !payload?.isForecast) return null;
+  return (
+    <circle
+      cx={cx}
+      cy={cy}
+      r={5}
+      fill="#ffffff"
+      stroke="#475569"
+      strokeWidth={2.5}
+      strokeDasharray="2 1.5"
+    />
+  );
 }
 
 function KpiSparkline({ data, color }) {
@@ -573,7 +632,9 @@ export default function Dashboard() {
     return normalizedPoints.filter((pt) => pt.baseTimestamp >= cutoffMs);
   }, [normalizedPoints, timeRange]);
 
-  const { refMin, refMax, unitLabel, yDomain, xDomain, formatYAxisTick } = useMemo(() => {
+  const forecast = useMemo(() => computeTrendForecast(filteredPoints, 90), [filteredPoints]);
+
+  const { refMin, refMax, unitLabel, yDomain, xDomain, formatYAxisTick, chartData } = useMemo(() => {
     const latestWithRef = [...filteredPoints]
       .reverse()
       .find((p) => p.minNormal !== null || p.maxNormal !== null);
@@ -598,7 +659,54 @@ export default function Dashboard() {
       selectedSummary?.unit ||
       '';
 
-    const vals = filteredPoints.map((p) => p.value);
+    let builtChartData;
+    if (forecast) {
+      const historicalSeries = forecast.series.slice(0, -1).map((entry, idx) => {
+        const meta = filteredPoints[idx] || {};
+        return {
+          ...meta,
+          date: entry.date,
+          actual: entry.actual,
+          trend: entry.trend,
+          timestamp: meta.timestamp ?? (parseDateOnly(entry.date)?.getTime() || idx),
+          fullDate: meta.fullDate || formatFullDate(entry.date),
+          isForecast: false,
+        };
+      });
+
+      const forecastEntry = forecast.series[forecast.series.length - 1];
+      const forecastDateObj = parseDateOnly(forecastEntry.date);
+      const lastHistTs = historicalSeries[historicalSeries.length - 1]?.timestamp || 0;
+      const forecastTimestamp = forecastDateObj ? forecastDateObj.getTime() : lastHistTs + 90 * 24 * 60 * 60 * 1000;
+
+      builtChartData = [
+        ...historicalSeries,
+        {
+          date: forecastEntry.date,
+          timestamp: forecastTimestamp,
+          fullDate: formatFullDate(forecastEntry.date),
+          trend: forecastEntry.trend,
+          forecast: forecastEntry.forecast,
+          unit: activeUnit,
+          minNormal: minN,
+          maxNormal: maxN,
+          isForecast: true,
+        },
+      ];
+    } else {
+      builtChartData = filteredPoints.map((pt) => ({
+        ...pt,
+        actual: pt.value,
+        isForecast: false,
+      }));
+    }
+
+    const vals = [];
+    for (const p of builtChartData) {
+      if (Number.isFinite(p.actual)) vals.push(p.actual);
+      if (Number.isFinite(p.trend)) vals.push(p.trend);
+      if (Number.isFinite(p.forecast)) vals.push(p.forecast);
+    }
     if (minN !== null && Number.isFinite(minN)) vals.push(minN);
     if (maxN !== null && Number.isFinite(maxN)) vals.push(maxN);
 
@@ -627,13 +735,13 @@ export default function Dashboard() {
     };
 
     let computedX = ['dataMin', 'dataMax'];
-    if (filteredPoints.length === 1) {
-      const t = filteredPoints[0].timestamp;
+    if (builtChartData.length === 1) {
+      const t = builtChartData[0].timestamp;
       const oneDay = 24 * 60 * 60 * 1000;
       computedX = [t - oneDay * 15, t + oneDay * 15];
-    } else if (filteredPoints.length > 1) {
-      const minT = filteredPoints[0].timestamp;
-      const maxT = filteredPoints[filteredPoints.length - 1].timestamp;
+    } else if (builtChartData.length > 1) {
+      const minT = builtChartData[0].timestamp;
+      const maxT = builtChartData[builtChartData.length - 1].timestamp;
       const padT = Math.max((maxT - minT) * 0.05, 24 * 60 * 60 * 1000);
       computedX = [minT - padT, maxT + padT];
     }
@@ -645,8 +753,9 @@ export default function Dashboard() {
       yDomain: computedY,
       xDomain: computedX,
       formatYAxisTick: tickFormatter,
+      chartData: builtChartData,
     };
-  }, [filteredPoints, normalizedPoints, selectedSummary]);
+  }, [filteredPoints, normalizedPoints, selectedSummary, forecast]);
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
@@ -891,10 +1000,49 @@ export default function Dashboard() {
                   </div>
                 ) : (
                   <>
+                    {/* Compact Regression & Forecast Stats Badge */}
+                    {forecast && (
+                      <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl border border-[#E2E8F0] bg-slate-50/80 px-3.5 py-2 text-xs text-slate-600">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="font-semibold text-slate-800">Trend:</span>
+                          <span
+                            className={`font-semibold ${
+                              forecast.direction === 'Increasing'
+                                ? 'text-amber-700'
+                                : forecast.direction === 'Decreasing'
+                                  ? 'text-sky-700'
+                                  : 'text-emerald-700'
+                            }`}
+                          >
+                            {forecast.direction}
+                          </span>
+                          <span className="text-slate-500">
+                            ({forecast.ratePerMonth > 0 ? '+' : ''}
+                            {forecast.ratePerMonth}/mo)
+                          </span>
+                        </span>
+                        <span className="hidden h-3.5 w-px bg-slate-300 sm:inline-block" />
+                        <span>
+                          <span className="font-semibold text-slate-800">+3 mo Forecast:</span>{' '}
+                          <span className="font-bold text-slate-900">
+                            {forecast.forecastValue}
+                            {unitLabel ? ` ${unitLabel}` : ''}
+                          </span>
+                        </span>
+                        <span className="hidden h-3.5 w-px bg-slate-300 sm:inline-block" />
+                        <span>
+                          <span className="font-semibold text-slate-800">
+                            Fit (R<sup>2</sup>):
+                          </span>{' '}
+                          <span className="font-semibold text-slate-700">{forecast.rSquared}</span>
+                        </span>
+                      </div>
+                    )}
+
                     <div className="h-[420px] w-full">
                       <ResponsiveContainer width="100%" height="100%">
-                        <AreaChart
-                          data={filteredPoints}
+                        <ComposedChart
+                          data={chartData}
                           margin={{ top: 18, right: 20, left: 10, bottom: 12 }}
                         >
                           <defs>
@@ -996,7 +1144,7 @@ export default function Dashboard() {
 
                           <Area
                             type="monotone"
-                            dataKey="value"
+                            dataKey="actual"
                             stroke="#0d9488"
                             strokeWidth={2.5}
                             fill="url(#medtrendAreaFill)"
@@ -1007,9 +1155,28 @@ export default function Dashboard() {
                               stroke: '#ffffff',
                               strokeWidth: 2,
                             }}
+                            connectNulls={false}
                             isAnimationActive={false}
                           />
-                        </AreaChart>
+
+                          {forecast && (
+                            <Line
+                              type="linear"
+                              dataKey="trend"
+                              stroke="#475569"
+                              strokeWidth={2}
+                              strokeDasharray="6 4"
+                              dot={<ForecastEndDot />}
+                              activeDot={{
+                                r: 5,
+                                fill: '#475569',
+                                stroke: '#ffffff',
+                                strokeWidth: 2,
+                              }}
+                              isAnimationActive={false}
+                            />
+                          )}
+                        </ComposedChart>
                       </ResponsiveContainer>
                     </div>
 
@@ -1032,6 +1199,12 @@ export default function Dashboard() {
                           <span className="inline-flex items-center gap-1.5">
                             <span className="h-2.5 w-4 rounded border border-emerald-400/50 bg-emerald-500/15" />
                             Healthy Reference Zone
+                          </span>
+                        )}
+                        {forecast && (
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-5 border-t-2 border-dashed border-slate-500" />
+                            Trend / +3 mo Forecast
                           </span>
                         )}
                       </div>

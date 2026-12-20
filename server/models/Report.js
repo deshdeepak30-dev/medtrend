@@ -7,6 +7,13 @@ const testResultSchema = new mongoose.Schema(
       required: [true, 'Test name is required'],
       trim: true,
     },
+    // Preserves the original extracted/submitted label for data lineage.
+    // Existing reports saved before normalization will omit this field (read safely as undefined / '').
+    rawTestName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     value: {
       type: Number,
       required: [true, 'Test value is required'],
