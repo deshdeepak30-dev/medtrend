@@ -1,0 +1,12 @@
+{
+  "name": "med-tracker",
+  "private": true,
+  "version": "1.0.0",
+  "description": "MedTrend - Longitudinal medical lab report tracker (MERN monorepo)",
+  "scripts": {
+    "server": "npm --prefix server start",
+    "server:dev": "npm --prefix server run dev",
+    "client:dev": "npm --prefix client run dev",
+    "client:build": "npm --prefix client run build"
+  }
+}
