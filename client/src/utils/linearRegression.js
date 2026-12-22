@@ -152,12 +152,9 @@ function computeThresholdAlert({
  *   series: Array<{ date: string, actual?: number, trend: number, forecast?: number }>
  * } | null}
  */
-export function computeTrendForecast(points, forecastDays = 90, referenceRange = {}) {
-  if (!Array.isArray(points) || points.length < 2) {
-    return null;
-  }
-
-  const valid = points
+function normalizeReadings(points) {
+  if (!Array.isArray(points)) return [];
+  return points
     .map((pt, index) => {
       if (!pt || pt.value === '' || pt.value === null || pt.value === undefined) return null;
       const dateObj = parseDate(pt.date);
@@ -166,25 +163,24 @@ export function computeTrendForecast(points, forecastDays = 90, referenceRange =
       return {
         index,
         dateObj,
-        date: typeof pt.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(pt.date.trim())
-          ? pt.date.trim()
-          : formatDateOnly(dateObj),
+        date:
+          typeof pt.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(pt.date.trim())
+            ? pt.date.trim()
+            : formatDateOnly(dateObj),
         timestamp: dateObj.getTime(),
         value,
       };
     })
     .filter(Boolean)
     .sort((a, b) => a.timestamp - b.timestamp || a.index - b.index);
+}
 
-  if (valid.length < 2) {
-    return null;
-  }
+function fitOls(valid) {
+  if (!Array.isArray(valid) || valid.length < 2) return null;
 
   const t0 = valid[0].timestamp;
   const lastTimestamp = valid[valid.length - 1].timestamp;
-  if (lastTimestamp === t0) {
-    return null;
-  }
+  if (lastTimestamp === t0) return null;
 
   const n = valid.length;
   const xs = valid.map((pt) => (pt.timestamp - t0) / MS_PER_DAY);
@@ -201,12 +197,11 @@ export function computeTrendForecast(points, forecastDays = 90, referenceRange =
     sxy += dx * (ys[i] - meanY);
   }
 
-  if (sxx === 0) {
-    return null;
-  }
+  if (!Number.isFinite(sxx) || sxx === 0) return null;
 
   const slope = sxy / sxx;
   const intercept = meanY - slope * meanX;
+  if (!Number.isFinite(slope) || !Number.isFinite(intercept)) return null;
 
   let ssTot = 0;
   let ssRes = 0;
@@ -218,8 +213,72 @@ export function computeTrendForecast(points, forecastDays = 90, referenceRange =
 
   const rawRSquared = ssTot === 0 ? 1 : Math.max(0, Math.min(1, 1 - ssRes / ssTot));
   const rSquared = roundTo(rawRSquared, 2);
-
   const ratePerMonth = roundTo(slope * 30, 2);
+
+  return {
+    n,
+    t0,
+    lastTimestamp,
+    xs,
+    ys,
+    slope,
+    intercept,
+    rSquared,
+    ratePerMonth,
+  };
+}
+
+function computeMean(arr) {
+  if (!Array.isArray(arr) || arr.length === 0) return null;
+  const sum = arr.reduce((acc, item) => acc + item.value, 0);
+  const mean = sum / arr.length;
+  return Number.isFinite(mean) ? roundTo(mean, 2) : null;
+}
+
+function classifyOutcome(preLatest, slopeDelta, referenceRange) {
+  if (!Number.isFinite(slopeDelta) || Math.abs(slopeDelta) < 0.01) {
+    return 'neutral';
+  }
+
+  const refMin = toFiniteNumber(referenceRange?.min ?? referenceRange?.minNormal);
+  const refMax = toFiniteNumber(referenceRange?.max ?? referenceRange?.maxNormal);
+  const hasMin = refMin !== null;
+  const hasMax = refMax !== null;
+
+  if (!hasMin && !hasMax) return 'neutral';
+
+  // High reading before event -> downward slope shift is improved
+  if (hasMax && preLatest > refMax) {
+    return slopeDelta < 0 ? 'improved' : 'worsened';
+  }
+  // Low reading before event -> upward slope shift is improved
+  if (hasMin && preLatest < refMin) {
+    return slopeDelta > 0 ? 'improved' : 'worsened';
+  }
+  // Inside both bounds -> moving toward midpoint is improved
+  if (hasMin && hasMax) {
+    const midpoint = (refMin + refMax) / 2;
+    if (preLatest > midpoint) return slopeDelta < 0 ? 'improved' : 'worsened';
+    if (preLatest < midpoint) return slopeDelta > 0 ? 'improved' : 'worsened';
+    return 'neutral';
+  }
+  // Single-sided upper bound (e.g., LDL < 100)
+  if (hasMax) {
+    return slopeDelta < 0 ? 'improved' : 'worsened';
+  }
+  // Single-sided lower bound (e.g., HDL >= 40)
+  return slopeDelta > 0 ? 'improved' : 'worsened';
+}
+
+export function computeTrendForecast(points, forecastDays = 90, referenceRange = {}) {
+  const valid = normalizeReadings(points);
+  const fit = fitOls(valid);
+  if (!fit) {
+    return null;
+  }
+
+  const { n, t0, lastTimestamp, xs, ys, slope, intercept, rSquared, ratePerMonth } = fit;
+
   let direction = 'Decreasing';
   if (Math.abs(ratePerMonth) < 0.01) {
     direction = 'Stable';
@@ -265,5 +324,96 @@ export function computeTrendForecast(points, forecastDays = 90, referenceRange =
     forecastValue,
     thresholdAlert,
     series,
+  };
+}
+
+/**
+ * Computes segmented (piecewise) OLS linear regression before vs. after a dated
+ * health event to quantify slope shift and mean shift.
+ *
+ * @param {Array<{ date: string | Date, value: number | string }>} readings
+ * @param {string | Date} eventDate
+ * @param {{ min?: number | null, max?: number | null, minNormal?: number | null, maxNormal?: number | null } | null} [referenceRange=null]
+ */
+export function computeInterventionImpact(readings, eventDate, referenceRange = null) {
+  const eventDateObj = parseDate(eventDate);
+  if (!eventDateObj) {
+    return {
+      status: 'insufficient',
+      preCount: 0,
+      postCount: 0,
+      preMean: null,
+      postMean: null,
+      meanDelta: null,
+      message: 'Needs at least 2 readings before and 2 after this event to compare slopes.',
+    };
+  }
+
+  const eventTimestamp = eventDateObj.getTime();
+  const valid = normalizeReadings(readings);
+
+  const preReadings = valid.filter((pt) => pt.timestamp < eventTimestamp);
+  const postReadings = valid.filter((pt) => pt.timestamp >= eventTimestamp);
+
+  const preCount = preReadings.length;
+  const postCount = postReadings.length;
+  const preMean = computeMean(preReadings);
+  const postMean = computeMean(postReadings);
+  const meanDelta =
+    preMean !== null && postMean !== null && Number.isFinite(postMean - preMean)
+      ? roundTo(postMean - preMean, 2)
+      : null;
+
+  const preFit = preCount >= 2 ? fitOls(preReadings) : null;
+  const postFit = postCount >= 2 ? fitOls(postReadings) : null;
+
+  if (!preFit || !postFit) {
+    return {
+      status: 'insufficient',
+      preCount,
+      postCount,
+      preMean,
+      postMean,
+      meanDelta,
+      message: 'Needs at least 2 readings before and 2 after this event to compare slopes.',
+    };
+  }
+
+  const preSlopePerMonth = preFit.ratePerMonth;
+  const postSlopePerMonth = postFit.ratePerMonth;
+  const slopeDelta = roundTo(postSlopePerMonth - preSlopePerMonth, 2);
+
+  if (
+    !Number.isFinite(preSlopePerMonth) ||
+    !Number.isFinite(postSlopePerMonth) ||
+    !Number.isFinite(slopeDelta)
+  ) {
+    return {
+      status: 'insufficient',
+      preCount,
+      postCount,
+      preMean,
+      postMean,
+      meanDelta,
+      message: 'Needs at least 2 readings before and 2 after this event to compare slopes.',
+    };
+  }
+
+  const preLatest = preReadings[preReadings.length - 1].value;
+  const outcome = classifyOutcome(preLatest, slopeDelta, referenceRange);
+
+  return {
+    status: 'ready',
+    preSlopePerMonth,
+    postSlopePerMonth,
+    slopeDelta,
+    preR2: preFit.rSquared,
+    postR2: postFit.rSquared,
+    preCount,
+    postCount,
+    preMean,
+    postMean,
+    meanDelta,
+    outcome,
   };
 }

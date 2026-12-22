@@ -34,6 +34,7 @@ import {
 import HealthEventsModal, {
   EVENT_CATEGORY_STYLES,
 } from '../components/HealthEventsModal.jsx';
+import InterventionImpactCard from '../components/InterventionImpactCard.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import api, { getApiErrorMessage } from '../services/api.js';
 import { computeTrendForecast } from '../utils/linearRegression.js';
@@ -313,7 +314,7 @@ function truncateEventTitle(title, maxLen = 14) {
   return title.length > maxLen ? `${title.slice(0, maxLen - 1).trimEnd()}…` : title;
 }
 
-function EventReferenceLabel({ viewBox, event, style, onHover }) {
+function EventReferenceLabel({ viewBox, event, style, onHover, onSelect, isSelected }) {
   if (!viewBox || !Number.isFinite(viewBox.x) || !Number.isFinite(viewBox.y)) return null;
   const labelText = truncateEventTitle(event.title, 14);
   const pillWidth = Math.max(48, labelText.length * 6 + 18);
@@ -326,7 +327,8 @@ function EventReferenceLabel({ viewBox, event, style, onHover }) {
       style={{ cursor: 'pointer', pointerEvents: 'auto' }}
       onMouseEnter={() => onHover(event)}
       onMouseLeave={() => onHover((prev) => (prev?._id === event._id ? null : prev))}
-      role="img"
+      onClick={() => onSelect?.(event._id)}
+      role="button"
       aria-label={`${event.category}: ${event.title} on ${event.fullDate}`}
     >
       <title>{`${event.title} (${event.category}) — ${event.fullDate}`}</title>
@@ -336,22 +338,35 @@ function EventReferenceLabel({ viewBox, event, style, onHover }) {
         width={pillWidth}
         height={pillHeight}
         rx={10}
-        fill={style.chipBg}
-        stroke={style.chipBorder}
-        strokeWidth={1}
+        fill={isSelected ? style.stroke : style.chipBg}
+        stroke={style.stroke}
+        strokeWidth={isSelected ? 1.5 : 1}
+        strokeOpacity={isSelected ? 1 : 0.45}
       />
-      <circle cx={pillX + 8} cy={pillY + pillHeight / 2} r={2.5} fill={style.stroke} />
+      <circle
+        cx={pillX + 8}
+        cy={pillY + pillHeight / 2}
+        r={2.5}
+        fill={isSelected ? '#ffffff' : style.stroke}
+      />
       <text
         x={pillX + 14}
         y={pillY + pillHeight / 2 + 3.5}
-        fill={style.chipText}
+        fill={isSelected ? '#ffffff' : style.chipText}
         fontSize={10}
         fontWeight={600}
       >
         {labelText}
       </text>
       {/* Subtle anchor dot on top of the vertical dashed line */}
-      <circle cx={viewBox.x} cy={viewBox.y} r={3} fill={style.stroke} stroke="#ffffff" strokeWidth={1} />
+      <circle
+        cx={viewBox.x}
+        cy={viewBox.y}
+        r={isSelected ? 4 : 3}
+        fill={style.stroke}
+        stroke="#ffffff"
+        strokeWidth={1.5}
+      />
     </g>
   );
 }
@@ -407,6 +422,7 @@ export default function Dashboard() {
   const [showEvents, setShowEvents] = useState(true);
   const [eventsModalOpen, setEventsModalOpen] = useState(false);
   const [hoveredEvent, setHoveredEvent] = useState(null);
+  const [selectedEventId, setSelectedEventId] = useState('');
 
   useEffect(() => {
     const handleReportsChanged = () => {
@@ -844,17 +860,20 @@ export default function Dashboard() {
     setHoveredEvent((prev) => (prev?._id === eventId ? null : prev));
   }, []);
 
+  const applicableEvents = useMemo(() => {
+    if (healthEvents.length === 0) return [];
+    return healthEvents.filter(
+      (ev) => !ev.biomarker || ev.biomarker === 'ALL' || ev.biomarker === selectedTestName
+    );
+  }, [healthEvents, selectedTestName]);
+
   const visibleEvents = useMemo(() => {
-    if (!showEvents || healthEvents.length === 0) return [];
+    if (!showEvents || applicableEvents.length === 0) return [];
     const [minX, maxX] = Array.isArray(xDomain) ? xDomain : [];
     const hasNumericBounds = Number.isFinite(minX) && Number.isFinite(maxX);
     if (!hasNumericBounds) return [];
 
-    return healthEvents
-      .filter(
-        (ev) =>
-          !ev.biomarker || ev.biomarker === 'ALL' || ev.biomarker === selectedTestName
-      )
+    return applicableEvents
       .map((ev) => {
         const d = parseDateOnly(ev.date);
         if (!d) return null;
@@ -867,7 +886,7 @@ export default function Dashboard() {
       })
       .filter((ev) => ev && ev.timestamp >= minX && ev.timestamp <= maxX)
       .sort((a, b) => a.timestamp - b.timestamp);
-  }, [showEvents, healthEvents, xDomain, selectedTestName]);
+  }, [showEvents, applicableEvents, xDomain]);
 
   useEffect(() => {
     setHoveredEvent(null);
@@ -1339,20 +1358,23 @@ export default function Dashboard() {
                             visibleEvents.map((ev) => {
                               const evStyle =
                                 EVENT_CATEGORY_STYLES[ev.category] || EVENT_CATEGORY_STYLES.Other;
+                              const isSelectedEvent = ev._id === selectedEventId;
                               return (
                                 <ReferenceLine
                                   key={ev._id}
                                   x={ev.timestamp}
                                   stroke={evStyle.stroke}
-                                  strokeWidth={1.5}
+                                  strokeWidth={isSelectedEvent ? 2.5 : 1.5}
                                   strokeDasharray="4 4"
-                                  strokeOpacity={0.75}
+                                  strokeOpacity={isSelectedEvent ? 1 : 0.7}
                                   ifOverflow="hidden"
                                   label={
                                     <EventReferenceLabel
                                       event={ev}
                                       style={evStyle}
                                       onHover={setHoveredEvent}
+                                      onSelect={setSelectedEventId}
+                                      isSelected={isSelectedEvent}
                                     />
                                   }
                                 />
@@ -1486,6 +1508,16 @@ export default function Dashboard() {
                     </div>
                   </>
                 )}
+
+                <InterventionImpactCard
+                  events={applicableEvents}
+                  readings={normalizedPoints}
+                  unit={unitLabel}
+                  referenceRange={{ min: refMin, max: refMax }}
+                  showEvents={showEvents}
+                  selectedEventId={selectedEventId}
+                  onSelectEvent={setSelectedEventId}
+                />
               </div>
             </section>
 
