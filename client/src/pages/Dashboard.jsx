@@ -13,6 +13,7 @@ import {
   Download,
   FileText,
   FileUp,
+  Languages,
   Loader2,
   Plus,
   Printer,
@@ -37,11 +38,14 @@ import HealthEventsModal, {
   EVENT_CATEGORY_STYLES,
 } from '../components/HealthEventsModal.jsx';
 import InterventionImpactCard from '../components/InterventionImpactCard.jsx';
+import SimpleBiomarkerView from '../components/SimpleBiomarkerView.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import api, { getApiErrorMessage } from '../services/api.js';
 import { buildDoctorVisitBrief } from '../utils/doctorVisitBrief.js';
+import { SUPPORTED_LANGUAGES, t } from '../utils/i18n.js';
 import { computeTrendForecast } from '../utils/linearRegression.js';
+import { stopSpeech } from '../utils/readAloud.js';
 
 const PRIORITY_TESTS = [
   'fasting blood sugar',
@@ -429,6 +433,45 @@ export default function Dashboard() {
   const [hoveredEvent, setHoveredEvent] = useState(null);
   const [selectedEventId, setSelectedEventId] = useState('');
   const [briefModalOpen, setBriefModalOpen] = useState(false);
+
+  const [viewMode, setViewMode] = useState(() => {
+    try {
+      const saved = localStorage.getItem('medtrend_view_mode');
+      return saved === 'detailed' || saved === 'simple' ? saved : 'simple';
+    } catch {
+      return 'simple';
+    }
+  });
+
+  const [language, setLanguage] = useState(() => {
+    try {
+      const saved = localStorage.getItem('medtrend_language');
+      return saved === 'hi' || saved === 'en' ? saved : 'en';
+    } catch {
+      return 'en';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('medtrend_view_mode', viewMode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [viewMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('medtrend_language', language);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [language]);
+
+  useEffect(() => {
+    stopSpeech();
+    return () => stopSpeech();
+  }, [viewMode, language, selectedTestName]);
 
   useEffect(() => {
     const handleReportsChanged = () => {
@@ -999,6 +1042,117 @@ export default function Dashboard() {
         </div>
       ) : (
         <>
+          {/* Accessibility Mode & Language Control Bar */}
+          <div className="print-hidden flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-white px-4 py-2.5 shadow-sm">
+            <div
+              role="group"
+              aria-label="Dashboard view mode"
+              className="inline-flex rounded-xl border border-[#E2E8F0] bg-slate-100 p-1"
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode('simple')}
+                aria-pressed={viewMode === 'simple'}
+                className={`rounded-lg px-3.5 py-1.5 text-sm font-semibold transition ${
+                  viewMode === 'simple'
+                    ? 'bg-[#0F172A] text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {t('simpleView', language)}
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('detailed')}
+                aria-pressed={viewMode === 'detailed'}
+                className={`rounded-lg px-3.5 py-1.5 text-sm font-semibold transition ${
+                  viewMode === 'detailed'
+                    ? 'bg-[#0F172A] text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {t('detailedView', language)}
+              </button>
+            </div>
+
+            <div className="inline-flex items-center gap-2">
+              <Languages className="h-4 w-4 text-slate-400" aria-hidden="true" />
+              <div
+                role="group"
+                aria-label="Display language"
+                className="inline-flex rounded-xl border border-[#E2E8F0] bg-slate-100 p-1"
+              >
+                {SUPPORTED_LANGUAGES.map((opt) => (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    onClick={() => setLanguage(opt.code)}
+                    aria-pressed={language === opt.code}
+                    className={`rounded-lg px-3 py-1 text-xs font-semibold transition ${
+                      language === opt.code
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {viewMode === 'simple' ? (
+            <div className="space-y-5">
+              {/* Simple Test-Selector Pills */}
+              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-sm">
+                <p className="mb-2.5 text-sm font-semibold text-slate-600">
+                  {t('selectTest', language)}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {tests.map((test) => {
+                    const active = test.testName === selectedTestName;
+                    return (
+                      <button
+                        key={test.testName}
+                        type="button"
+                        onClick={() => setSelectedTestName(test.testName)}
+                        className={`rounded-full px-4 py-2 text-sm font-semibold transition ${
+                          active
+                            ? 'bg-[#0F172A] text-white shadow-sm'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        {test.testName}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {loadingTrend ? (
+                <div className="flex items-center justify-center rounded-2xl border border-[#E2E8F0] bg-white py-24 text-base text-slate-500">
+                  <Loader2 className="mr-2.5 h-5 w-5 animate-spin text-emerald-600" />
+                  Loading {selectedTestName}...
+                </div>
+              ) : (
+                <SimpleBiomarkerView
+                  testName={selectedTestName}
+                  points={normalizedPoints}
+                  unit={unitLabel}
+                  refMin={refMin}
+                  refMax={refMax}
+                  forecast={computeTrendForecast(normalizedPoints, 90, {
+                    minNormal: refMin,
+                    maxNormal: refMax,
+                  })}
+                  events={applicableEvents}
+                  lang={language}
+                  onSwitchToDetailed={() => setViewMode('detailed')}
+                />
+              )}
+            </div>
+          ) : (
+            <>
           {/* 1. Top KPI Metric Cards Row (4 columns with inline sparklines) */}
           <section aria-label="Key health metrics">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -1741,6 +1895,8 @@ export default function Dashboard() {
                 })}
               </div>
             </section>
+          )}
+            </>
           )}
         </>
       )}
