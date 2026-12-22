@@ -3,6 +3,7 @@ import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
 import authRoutes from './routes/auth.js';
+import eventRoutes from './routes/events.js';
 import reportRoutes from './routes/reports.js';
 
 const app = express();
@@ -38,6 +39,7 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.use('/api/auth', authRoutes);
+app.use('/api/events', eventRoutes);
 app.use('/api/reports', reportRoutes);
 
 app.use((req, res) => {

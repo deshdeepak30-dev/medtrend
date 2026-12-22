@@ -13,6 +13,7 @@ import {
   FileText,
   FileUp,
   Loader2,
+  Plus,
   Printer,
   Sparkles,
 } from 'lucide-react';
@@ -30,6 +31,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import HealthEventsModal, {
+  EVENT_CATEGORY_STYLES,
+} from '../components/HealthEventsModal.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import api, { getApiErrorMessage } from '../services/api.js';
 import { computeTrendForecast } from '../utils/linearRegression.js';
@@ -205,7 +209,7 @@ function CustomTooltip({ active, payload }) {
   const point = payload[0].payload;
 
   if (point.isForecast) {
-    return (
+  return (
       <div className="min-w-[230px] rounded-xl border border-slate-300 bg-white p-3.5 shadow-xl shadow-slate-900/5">
         <div className="flex items-start justify-between gap-3">
           <p className="text-lg font-bold leading-tight text-slate-900">
@@ -304,6 +308,54 @@ function ForecastEndDot(props) {
   );
 }
 
+function truncateEventTitle(title, maxLen = 14) {
+  if (!title || typeof title !== 'string') return '';
+  return title.length > maxLen ? `${title.slice(0, maxLen - 1).trimEnd()}…` : title;
+}
+
+function EventReferenceLabel({ viewBox, event, style, onHover }) {
+  if (!viewBox || !Number.isFinite(viewBox.x) || !Number.isFinite(viewBox.y)) return null;
+  const labelText = truncateEventTitle(event.title, 14);
+  const pillWidth = Math.max(48, labelText.length * 6 + 18);
+  const pillHeight = 20;
+  const pillX = viewBox.x - pillWidth / 2;
+  const pillY = viewBox.y - 22;
+
+  return (
+    <g
+      style={{ cursor: 'pointer', pointerEvents: 'auto' }}
+      onMouseEnter={() => onHover(event)}
+      onMouseLeave={() => onHover((prev) => (prev?._id === event._id ? null : prev))}
+      role="img"
+      aria-label={`${event.category}: ${event.title} on ${event.fullDate}`}
+    >
+      <title>{`${event.title} (${event.category}) — ${event.fullDate}`}</title>
+      <rect
+        x={pillX}
+        y={pillY}
+        width={pillWidth}
+        height={pillHeight}
+        rx={10}
+        fill={style.chipBg}
+        stroke={style.chipBorder}
+        strokeWidth={1}
+      />
+      <circle cx={pillX + 8} cy={pillY + pillHeight / 2} r={2.5} fill={style.stroke} />
+      <text
+        x={pillX + 14}
+        y={pillY + pillHeight / 2 + 3.5}
+        fill={style.chipText}
+        fontSize={10}
+        fontWeight={600}
+      >
+        {labelText}
+      </text>
+      {/* Subtle anchor dot on top of the vertical dashed line */}
+      <circle cx={viewBox.x} cy={viewBox.y} r={3} fill={style.stroke} stroke="#ffffff" strokeWidth={1} />
+    </g>
+  );
+}
+
 function KpiSparkline({ data, color }) {
   if (!Array.isArray(data) || data.length === 0) {
     return <div className="h-12 w-24 shrink-0" aria-hidden="true" />;
@@ -351,6 +403,11 @@ export default function Dashboard() {
   const [insightsError, setInsightsError] = useState('');
   const [exportingCsv, setExportingCsv] = useState(false);
 
+  const [healthEvents, setHealthEvents] = useState([]);
+  const [showEvents, setShowEvents] = useState(true);
+  const [eventsModalOpen, setEventsModalOpen] = useState(false);
+  const [hoveredEvent, setHoveredEvent] = useState(null);
+
   useEffect(() => {
     const handleReportsChanged = () => {
       setInsights(null);
@@ -358,7 +415,7 @@ export default function Dashboard() {
       setRefreshKey((k) => k + 1);
     };
     window.addEventListener('medtrend:reports-changed', handleReportsChanged);
-    return () => window.removeEventListener('medtrend:reports-changed', handleReportsChanged);
+  return () => window.removeEventListener('medtrend:reports-changed', handleReportsChanged);
   }, []);
 
   // Support scrolling to #insights when clicking Insights in sidebar
@@ -377,17 +434,20 @@ export default function Dashboard() {
       setLoadingTests(true);
       setTestsError('');
       try {
-        const [testsRes, reportsRes] = await Promise.all([
+        const [testsRes, reportsRes, eventsRes] = await Promise.all([
           api.get('/reports/tests'),
           api.get('/reports'),
+          api.get('/events').catch(() => ({ data: [] })),
         ]);
         if (!active) return;
 
         const list = sortTestsByPriority(Array.isArray(testsRes.data) ? testsRes.data : []);
         const reportList = Array.isArray(reportsRes.data) ? reportsRes.data : [];
+        const eventList = Array.isArray(eventsRes.data) ? eventsRes.data : [];
 
         setTests(list);
         setReports(reportList);
+        setHealthEvents(eventList);
 
         if (list.length > 0) {
           setSelectedTestName((prev) =>
@@ -407,7 +467,7 @@ export default function Dashboard() {
       }
     })();
 
-    return () => {
+  return () => {
       active = false;
     };
   }, [showToast, refreshKey]);
@@ -773,6 +833,37 @@ export default function Dashboard() {
     };
   }, [filteredPoints, refMin, refMax, unitLabel, forecast]);
 
+  const handleEventCreated = useCallback((created) => {
+    setHealthEvents((prev) =>
+      [...prev, created].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')))
+    );
+  }, []);
+
+  const handleEventDeleted = useCallback((eventId) => {
+    setHealthEvents((prev) => prev.filter((ev) => ev._id !== eventId));
+    setHoveredEvent((prev) => (prev?._id === eventId ? null : prev));
+  }, []);
+
+  const visibleEvents = useMemo(() => {
+    if (!showEvents || healthEvents.length === 0) return [];
+    const [minX, maxX] = Array.isArray(xDomain) ? xDomain : [];
+    const hasNumericBounds = Number.isFinite(minX) && Number.isFinite(maxX);
+    if (!hasNumericBounds) return [];
+
+    return healthEvents
+      .map((ev) => {
+        const d = parseDateOnly(ev.date);
+        if (!d) return null;
+        return {
+          ...ev,
+          timestamp: d.getTime(),
+          fullDate: formatFullDate(ev.date),
+        };
+      })
+      .filter((ev) => ev && ev.timestamp >= minX && ev.timestamp <= maxX)
+      .sort((a, b) => a.timestamp - b.timestamp);
+  }, [showEvents, healthEvents, xDomain]);
+
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
       {testsError && (
@@ -826,7 +917,7 @@ export default function Dashboard() {
                   previousPoint
                 );
 
-                return (
+  return (
                   <button
                     key={test.testName}
                     type="button"
@@ -916,7 +1007,7 @@ export default function Dashboard() {
                   >
                     {TIME_RANGES.map((range) => {
                       const active = timeRange === range.key;
-                      return (
+  return (
                         <button
                           key={range.key}
                           type="button"
@@ -932,6 +1023,44 @@ export default function Dashboard() {
                       );
                     })}
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowEvents((prev) => !prev)}
+                    aria-pressed={showEvents}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                      showEvents
+                        ? 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100/70'
+                        : 'border-[#E2E8F0] bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        showEvents ? 'bg-indigo-500' : 'bg-slate-300'
+                      }`}
+                    />
+                    <span>Show Events</span>
+                    {healthEvents.length > 0 && (
+                      <span
+                        className={`ml-0.5 rounded-full px-1.5 py-0.2 text-[10px] ${
+                          showEvents
+                            ? 'bg-indigo-100 text-indigo-700'
+                            : 'bg-slate-100 text-slate-500'
+                        }`}
+                      >
+                        {healthEvents.length}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setEventsModalOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Add Event</span>
+                  </button>
 
                   <button
                     type="button"
@@ -962,7 +1091,7 @@ export default function Dashboard() {
               <div className="print-hidden mt-3 flex flex-wrap gap-1.5">
                 {tests.map((test) => {
                   const active = test.testName === selectedTestName;
-                  return (
+  return (
                     <button
                       key={test.testName}
                       type="button"
@@ -1100,11 +1229,39 @@ export default function Dashboard() {
                       </div>
                     )}
 
-                    <div className="h-[420px] w-full">
+                    <div className="relative h-[420px] w-full">
+                      {hoveredEvent && (
+                        <div className="pointer-events-none absolute left-16 top-2 z-20 max-w-[260px] rounded-xl border border-[#E2E8F0] bg-white/95 p-3 shadow-lg backdrop-blur">
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="text-xs font-bold leading-snug text-slate-900">
+                              {hoveredEvent.title}
+                            </p>
+                            <span
+                              className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ${
+                                (
+                                  EVENT_CATEGORY_STYLES[hoveredEvent.category] ||
+                                  EVENT_CATEGORY_STYLES.Other
+                                ).badgeClass
+                              }`}
+                            >
+                              {hoveredEvent.category}
+                            </span>
+                          </div>
+                          <p className="mt-1 flex items-center gap-1 text-[11px] text-slate-500">
+                            <Calendar className="h-3 w-3 shrink-0 text-slate-400" />
+                            {hoveredEvent.fullDate}
+                          </p>
+                          {hoveredEvent.notes && (
+                            <p className="mt-1.5 border-t border-slate-100 pt-1.5 text-[11px] leading-snug text-slate-600">
+                              {hoveredEvent.notes}
+                            </p>
+                          )}
+                        </div>
+                      )}
                       <ResponsiveContainer width="100%" height="100%">
                         <ComposedChart
                           data={chartData}
-                          margin={{ top: 18, right: 20, left: 10, bottom: 12 }}
+                          margin={{ top: 28, right: 20, left: 10, bottom: 12 }}
                         >
                           <defs>
                             <linearGradient id="medtrendAreaFill" x1="0" y1="0" x2="0" y2="1">
@@ -1162,6 +1319,30 @@ export default function Dashboard() {
                               }}
                             />
                           )}
+
+                          {showEvents &&
+                            visibleEvents.map((ev) => {
+                              const evStyle =
+                                EVENT_CATEGORY_STYLES[ev.category] || EVENT_CATEGORY_STYLES.Other;
+                              return (
+                                <ReferenceLine
+                                  key={ev._id}
+                                  x={ev.timestamp}
+                                  stroke={evStyle.stroke}
+                                  strokeWidth={1.5}
+                                  strokeDasharray="4 4"
+                                  strokeOpacity={0.75}
+                                  ifOverflow="hidden"
+                                  label={
+                                    <EventReferenceLabel
+                                      event={ev}
+                                      style={evStyle}
+                                      onHover={setHoveredEvent}
+                                    />
+                                  }
+                                />
+                              );
+                            })}
 
                           <XAxis
                             dataKey="timestamp"
@@ -1268,6 +1449,12 @@ export default function Dashboard() {
                             Trend / +3 mo Forecast
                           </span>
                         )}
+                        {showEvents && visibleEvents.length > 0 && (
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="h-3.5 border-l-2 border-dashed border-indigo-500" />
+                            Health Events ({visibleEvents.length})
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2 text-right">
                         <span>
@@ -1343,7 +1530,7 @@ export default function Dashboard() {
                   insights.map((bullet, idx) => {
                     const meta = INSIGHT_STYLES[idx] || INSIGHT_STYLES[1];
                     const Icon = meta.icon;
-                    return (
+  return (
                       <div key={meta.label} className={`rounded-xl border p-3.5 ${meta.wrap}`}>
                         <div className="mb-1.5 flex items-center gap-2">
                           <span
@@ -1406,7 +1593,7 @@ export default function Dashboard() {
               <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                 {recentReports.map((report) => {
                   const count = report.testCount ?? report.tests?.length ?? 0;
-                  return (
+  return (
                     <Link
                       key={report._id}
                       to="/reports"
@@ -1433,6 +1620,14 @@ export default function Dashboard() {
           )}
         </>
       )}
+
+      <HealthEventsModal
+        isOpen={eventsModalOpen}
+        onClose={() => setEventsModalOpen(false)}
+        events={healthEvents}
+        onEventCreated={handleEventCreated}
+        onEventDeleted={handleEventDeleted}
+      />
     </div>
   );
 }
