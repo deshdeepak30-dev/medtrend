@@ -9,6 +9,7 @@ import {
   Building2,
   Calendar,
   CheckCircle2,
+  ClipboardList,
   Download,
   FileText,
   FileUp,
@@ -31,12 +32,15 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import DoctorVisitBriefModal from '../components/DoctorVisitBriefModal.jsx';
 import HealthEventsModal, {
   EVENT_CATEGORY_STYLES,
 } from '../components/HealthEventsModal.jsx';
 import InterventionImpactCard from '../components/InterventionImpactCard.jsx';
+import { useAuth } from '../context/AuthContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import api, { getApiErrorMessage } from '../services/api.js';
+import { buildDoctorVisitBrief } from '../utils/doctorVisitBrief.js';
 import { computeTrendForecast } from '../utils/linearRegression.js';
 
 const PRIORITY_TESTS = [
@@ -396,6 +400,7 @@ function KpiSparkline({ data, color }) {
 }
 
 export default function Dashboard() {
+  const { user } = useAuth();
   const { showToast } = useToast();
   const location = useLocation();
   const chartCardRef = useRef(null);
@@ -423,6 +428,7 @@ export default function Dashboard() {
   const [eventsModalOpen, setEventsModalOpen] = useState(false);
   const [hoveredEvent, setHoveredEvent] = useState(null);
   const [selectedEventId, setSelectedEventId] = useState('');
+  const [briefModalOpen, setBriefModalOpen] = useState(false);
 
   useEffect(() => {
     const handleReportsChanged = () => {
@@ -888,6 +894,68 @@ export default function Dashboard() {
       .sort((a, b) => a.timestamp - b.timestamp);
   }, [showEvents, applicableEvents, xDomain]);
 
+  const doctorBrief = useMemo(() => {
+    if (!briefModalOpen || tests.length === 0) return null;
+
+    const chronologicalReports = [...reports].sort((a, b) =>
+      String(a.reportDate || '').localeCompare(String(b.reportDate || ''))
+    );
+
+    const byKey = new Map();
+    for (const report of chronologicalReports) {
+      if (!Array.isArray(report.tests)) continue;
+      for (const t of report.tests) {
+        if (!t || typeof t.testName !== 'string') continue;
+        const val = Number(t.value);
+        if (!Number.isFinite(val)) continue;
+        const key = t.testName.trim().toLowerCase();
+        if (!byKey.has(key)) byKey.set(key, []);
+        byKey.get(key).push({
+          date: report.reportDate || '',
+          value: val,
+          hospitalName: report.hospitalName || '',
+        });
+      }
+    }
+
+    const biomarkers = tests.map((t) => {
+      const readings = byKey.get(t.testName.trim().toLowerCase()) || [];
+      const latestReading = readings[readings.length - 1] || null;
+      return {
+        testName: t.testName,
+        unit: t.unit || '',
+        minNormal: t.minNormal ?? null,
+        maxNormal: t.maxNormal ?? null,
+        latest: {
+          value: t.value,
+          date: t.reportDate || latestReading?.date || '',
+          hospitalName: latestReading?.hospitalName || '',
+        },
+        readings,
+      };
+    });
+
+    let dateSpan = null;
+    if (chronologicalReports.length > 0) {
+      const firstDate = chronologicalReports[0].reportDate;
+      const lastDate = chronologicalReports[chronologicalReports.length - 1].reportDate;
+      if (firstDate && lastDate) {
+        dateSpan =
+          firstDate === lastDate
+            ? formatMonthYear(firstDate)
+            : `${formatMonthYear(firstDate)} – ${formatMonthYear(lastDate)}`;
+      }
+    }
+
+    return buildDoctorVisitBrief({
+      biomarkers,
+      events: healthEvents,
+      patientName: user?.name || '',
+      reportCount: reports.length,
+      dateSpan,
+    });
+  }, [briefModalOpen, tests, reports, healthEvents, user]);
+
   useEffect(() => {
     setHoveredEvent(null);
   }, [selectedTestName]);
@@ -1087,6 +1155,15 @@ export default function Dashboard() {
                   >
                     <Plus className="h-3.5 w-3.5" />
                     <span>Add Event</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setBriefModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100"
+                  >
+                    <ClipboardList className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Doctor Brief</span>
                   </button>
 
                   <button
@@ -1675,6 +1752,12 @@ export default function Dashboard() {
         biomarkers={tests.map((t) => t.testName)}
         onEventCreated={handleEventCreated}
         onEventDeleted={handleEventDeleted}
+      />
+
+      <DoctorVisitBriefModal
+        isOpen={briefModalOpen}
+        onClose={() => setBriefModalOpen(false)}
+        brief={doctorBrief}
       />
     </div>
   );

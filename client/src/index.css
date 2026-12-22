@@ -20,6 +20,9 @@
 }
 
 @media print {
+  @page {
+    margin: 12mm;
+  }
   body {
     background-color: #ffffff !important;
   }
@@ -30,5 +33,22 @@
     margin-left: 0 !important;
     padding: 0 !important;
     max-width: 100% !important;
+  }
+  /* When printing the 1-Click Doctor Visit Brief, print ONLY the portal sheet */
+  body.printing-visit-brief > *:not(.visit-brief-portal-root) {
+    display: none !important;
+  }
+  body.printing-visit-brief .visit-brief-portal-root {
+    position: static !important;
+    display: block !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+  body.printing-visit-brief .visit-brief-sheet {
+    max-width: 100% !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
   }
 }
