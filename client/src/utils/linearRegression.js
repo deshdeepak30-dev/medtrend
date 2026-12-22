@@ -32,12 +32,111 @@ function roundTo(num, decimals) {
   return Math.round(num * factor) / factor;
 }
 
+function toFiniteNumber(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const num = Number(val);
+  return Number.isFinite(num) ? num : null;
+}
+
+function computeThresholdAlert({
+  n,
+  slope,
+  intercept,
+  rSquared,
+  ratePerMonth,
+  latestValue,
+  lastX,
+  referenceRange,
+}) {
+  if (
+    n < 2 ||
+    !Number.isFinite(rSquared) ||
+    rSquared < 0.45 ||
+    !Number.isFinite(ratePerMonth) ||
+    Math.abs(ratePerMonth) < 0.01 ||
+    !Number.isFinite(slope) ||
+    slope === 0 ||
+    !Number.isFinite(intercept) ||
+    !Number.isFinite(latestValue) ||
+    !Number.isFinite(lastX)
+  ) {
+    return null;
+  }
+
+  const refMin = toFiniteNumber(referenceRange?.minNormal);
+  const refMax = toFiniteNumber(referenceRange?.maxNormal);
+  const hasMin = refMin !== null;
+  const hasMax = refMax !== null;
+
+  if (!hasMin && !hasMax) {
+    return null;
+  }
+
+  const inRange = (!hasMin || latestValue >= refMin) && (!hasMax || latestValue <= refMax);
+
+  // Case A: Currently Normal, drifting toward a reference boundary
+  if (inRange) {
+    let targetLimit = null;
+    let boundary = null;
+    let days = null;
+
+    if (slope > 0 && hasMax) {
+      targetLimit = refMax;
+      boundary = 'upper';
+      days = (refMax - intercept) / slope - lastX;
+    } else if (slope < 0 && hasMin) {
+      targetLimit = refMin;
+      boundary = 'lower';
+      days = (refMin - intercept) / slope - lastX;
+    }
+
+    if (Number.isFinite(days) && days > 0 && days <= 365) {
+      const monthsAway = Number((days / 30).toFixed(1));
+      if (Number.isFinite(monthsAway) && monthsAway >= 0) {
+        return {
+          type: 'drift_warning',
+          targetLimit,
+          monthsAway,
+          boundary,
+        };
+      }
+    }
+    return null;
+  }
+
+  // Case B: Currently Abnormal, trending back toward the healthy reference zone
+  let targetLimit = null;
+  let days = null;
+
+  if (hasMax && latestValue > refMax && slope < 0) {
+    targetLimit = refMax;
+    days = (refMax - intercept) / slope - lastX;
+  } else if (hasMin && latestValue < refMin && slope > 0) {
+    targetLimit = refMin;
+    days = (refMin - intercept) / slope - lastX;
+  }
+
+  if (Number.isFinite(days) && days > 0 && days <= 365) {
+    const monthsAway = Number((days / 30).toFixed(1));
+    if (Number.isFinite(monthsAway) && monthsAway >= 0) {
+      return {
+        type: 'recovery_eta',
+        targetLimit,
+        monthsAway,
+      };
+    }
+  }
+
+  return null;
+}
+
 /**
  * Computes an Ordinary Least Squares (OLS) linear regression trendline and
  * +forecastDays projection from historical biomarker readings.
  *
  * @param {Array<{ date: string | Date, value: number | string }>} points
  * @param {number} [forecastDays=90]
+ * @param {{ minNormal?: number | null, maxNormal?: number | null }} [referenceRange={}]
  * @returns {{
  *   slope: number,
  *   intercept: number,
@@ -46,10 +145,14 @@ function roundTo(num, decimals) {
  *   direction: 'Stable' | 'Increasing' | 'Decreasing',
  *   forecastDate: string,
  *   forecastValue: number,
+ *   thresholdAlert:
+ *     | { type: 'drift_warning', targetLimit: number, monthsAway: number, boundary: 'upper' | 'lower' }
+ *     | { type: 'recovery_eta', targetLimit: number, monthsAway: number }
+ *     | null,
  *   series: Array<{ date: string, actual?: number, trend: number, forecast?: number }>
  * } | null}
  */
-export function computeTrendForecast(points, forecastDays = 90) {
+export function computeTrendForecast(points, forecastDays = 90, referenceRange = {}) {
   if (!Array.isArray(points) || points.length < 2) {
     return null;
   }
@@ -141,6 +244,17 @@ export function computeTrendForecast(points, forecastDays = 90) {
     forecast: forecastValue,
   });
 
+  const thresholdAlert = computeThresholdAlert({
+    n,
+    slope,
+    intercept,
+    rSquared,
+    ratePerMonth,
+    latestValue: ys[n - 1],
+    lastX: xs[n - 1],
+    referenceRange,
+  });
+
   return {
     slope,
     intercept,
@@ -149,6 +263,7 @@ export function computeTrendForecast(points, forecastDays = 90) {
     direction,
     forecastDate,
     forecastValue,
+    thresholdAlert,
     series,
   };
 }

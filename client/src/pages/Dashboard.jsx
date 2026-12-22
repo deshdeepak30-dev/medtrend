@@ -632,9 +632,7 @@ export default function Dashboard() {
     return normalizedPoints.filter((pt) => pt.baseTimestamp >= cutoffMs);
   }, [normalizedPoints, timeRange]);
 
-  const forecast = useMemo(() => computeTrendForecast(filteredPoints, 90), [filteredPoints]);
-
-  const { refMin, refMax, unitLabel, yDomain, xDomain, formatYAxisTick, chartData } = useMemo(() => {
+  const { refMin, refMax, unitLabel } = useMemo(() => {
     const latestWithRef = [...filteredPoints]
       .reverse()
       .find((p) => p.minNormal !== null || p.maxNormal !== null);
@@ -658,6 +656,27 @@ export default function Dashboard() {
       normalizedPoints[normalizedPoints.length - 1]?.unit ||
       selectedSummary?.unit ||
       '';
+
+    return {
+      refMin: minN !== null && Number.isFinite(minN) ? minN : null,
+      refMax: maxN !== null && Number.isFinite(maxN) ? maxN : null,
+      unitLabel: activeUnit,
+    };
+  }, [filteredPoints, normalizedPoints, selectedSummary]);
+
+  const forecast = useMemo(
+    () =>
+      computeTrendForecast(filteredPoints, 90, {
+        minNormal: refMin,
+        maxNormal: refMax,
+      }),
+    [filteredPoints, refMin, refMax]
+  );
+
+  const { yDomain, xDomain, formatYAxisTick, chartData } = useMemo(() => {
+    const minN = refMin;
+    const maxN = refMax;
+    const activeUnit = unitLabel;
 
     let builtChartData;
     if (forecast) {
@@ -747,15 +766,12 @@ export default function Dashboard() {
     }
 
     return {
-      refMin: minN !== null && Number.isFinite(minN) ? minN : null,
-      refMax: maxN !== null && Number.isFinite(maxN) ? maxN : null,
-      unitLabel: activeUnit,
       yDomain: computedY,
       xDomain: computedX,
       formatYAxisTick: tickFormatter,
       chartData: builtChartData,
     };
-  }, [filteredPoints, normalizedPoints, selectedSummary, forecast]);
+  }, [filteredPoints, refMin, refMax, unitLabel, forecast]);
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
@@ -1036,6 +1052,51 @@ export default function Dashboard() {
                           </span>{' '}
                           <span className="font-semibold text-slate-700">{forecast.rSquared}</span>
                         </span>
+                      </div>
+                    )}
+
+                    {/* Predictive Early Drift Alert / Recovery ETA Banner */}
+                    {forecast?.thresholdAlert && (
+                      <div
+                        role="status"
+                        className={`mb-3 flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs ${
+                          forecast.thresholdAlert.type === 'drift_warning'
+                            ? 'border-amber-200 bg-amber-50/80 text-amber-900'
+                            : 'border-emerald-200 bg-emerald-50/80 text-emerald-900'
+                        }`}
+                      >
+                        {forecast.thresholdAlert.type === 'drift_warning' ? (
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                        ) : (
+                          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                        )}
+                        <div className="min-w-0">
+                          {forecast.thresholdAlert.type === 'drift_warning' ? (
+                            <p className="leading-snug">
+                              <span className="font-bold">Early Drift Alert:</span> Projected to
+                              cross the {forecast.thresholdAlert.boundary} limit (
+                              {forecast.thresholdAlert.targetLimit}
+                              {unitLabel ? ` ${unitLabel}` : ''}) in ~
+                              {forecast.thresholdAlert.monthsAway} months at the current rate.
+                            </p>
+                          ) : (
+                            <p className="leading-snug">
+                              <span className="font-bold">Recovery ETA:</span> Projected to re-enter
+                              the Healthy Reference Zone ({forecast.thresholdAlert.targetLimit}
+                              {unitLabel ? ` ${unitLabel}` : ''}) in ~
+                              {forecast.thresholdAlert.monthsAway} months.
+                            </p>
+                          )}
+                          <p
+                            className={`mt-0.5 text-[11px] ${
+                              forecast.thresholdAlert.type === 'drift_warning'
+                                ? 'text-amber-700/80'
+                                : 'text-emerald-700/80'
+                            }`}
+                          >
+                            Mathematical OLS trend estimate — not a clinical diagnosis.
+                          </p>
+                        </div>
                       </div>
                     )}
 
