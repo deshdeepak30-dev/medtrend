@@ -71,6 +71,7 @@ export default function HealthEventsModal({
   isOpen,
   onClose,
   events,
+  biomarkers = [],
   onEventCreated,
   onEventDeleted,
 }) {
@@ -79,6 +80,7 @@ export default function HealthEventsModal({
   const [date, setDate] = useState(getTodayDateString);
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('Medication');
+  const [biomarker, setBiomarker] = useState('ALL');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
@@ -118,12 +120,14 @@ export default function HealthEventsModal({
         date,
         title: trimmedTitle,
         category,
+        biomarker: biomarker || 'ALL',
         notes: notes.trim(),
       });
       onEventCreated(data);
       setTitle('');
       setNotes('');
       setCategory('Medication');
+      setBiomarker('ALL');
       showToast('Event marker added to your charts.', 'success');
     } catch (err) {
       const msg = getApiErrorMessage(err, 'Failed to save health event.');
@@ -232,6 +236,28 @@ export default function HealthEventsModal({
             </div>
 
             <div>
+              <label
+                htmlFor="event-biomarker"
+                className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500"
+              >
+                Applies to
+              </label>
+              <select
+                id="event-biomarker"
+                value={biomarker}
+                onChange={(e) => setBiomarker(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10"
+              >
+                <option value="ALL">All Tests</option>
+                {biomarkers.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
               <div className="mb-1 flex items-center justify-between">
                 <label
                   htmlFor="event-title"
@@ -321,6 +347,11 @@ export default function HealthEventsModal({
                             className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ${style.badgeClass}`}
                           >
                             {ev.category}
+                          </span>
+                          <span className="inline-flex shrink-0 items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-slate-200">
+                            {!ev.biomarker || ev.biomarker === 'ALL'
+                              ? 'All Tests'
+                              : ev.biomarker}
                           </span>
                         </div>
                         <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-500">

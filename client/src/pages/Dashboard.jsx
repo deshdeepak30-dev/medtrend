@@ -851,18 +851,27 @@ export default function Dashboard() {
     if (!hasNumericBounds) return [];
 
     return healthEvents
+      .filter(
+        (ev) =>
+          !ev.biomarker || ev.biomarker === 'ALL' || ev.biomarker === selectedTestName
+      )
       .map((ev) => {
         const d = parseDateOnly(ev.date);
         if (!d) return null;
         return {
           ...ev,
+          biomarker: ev.biomarker || 'ALL',
           timestamp: d.getTime(),
           fullDate: formatFullDate(ev.date),
         };
       })
       .filter((ev) => ev && ev.timestamp >= minX && ev.timestamp <= maxX)
       .sort((a, b) => a.timestamp - b.timestamp);
-  }, [showEvents, healthEvents, xDomain]);
+  }, [showEvents, healthEvents, xDomain, selectedTestName]);
+
+  useEffect(() => {
+    setHoveredEvent(null);
+  }, [selectedTestName]);
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
@@ -1040,14 +1049,13 @@ export default function Dashboard() {
                       }`}
                     />
                     <span>Show Events</span>
-                    {healthEvents.length > 0 && (
-                      <span
-                        className={`ml-0.5 rounded-full px-1.5 py-0.2 text-[10px] ${
-                          showEvents
-                            ? 'bg-indigo-100 text-indigo-700'
-                            : 'bg-slate-100 text-slate-500'
-                        }`}
-                      >
+                    {showEvents && visibleEvents.length > 0 && (
+                      <span className="ml-0.5 rounded-full bg-indigo-100 px-1.5 py-0.2 text-[10px] text-indigo-700">
+                        {visibleEvents.length}
+                      </span>
+                    )}
+                    {!showEvents && healthEvents.length > 0 && (
+                      <span className="ml-0.5 rounded-full bg-slate-100 px-1.5 py-0.2 text-[10px] text-slate-500">
                         {healthEvents.length}
                       </span>
                     )}
@@ -1247,9 +1255,16 @@ export default function Dashboard() {
                               {hoveredEvent.category}
                             </span>
                           </div>
-                          <p className="mt-1 flex items-center gap-1 text-[11px] text-slate-500">
-                            <Calendar className="h-3 w-3 shrink-0 text-slate-400" />
-                            {hoveredEvent.fullDate}
+                          <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
+                            <span className="inline-flex items-center gap-1">
+                              <Calendar className="h-3 w-3 shrink-0 text-slate-400" />
+                              {hoveredEvent.fullDate}
+                            </span>
+                            {hoveredEvent.biomarker && hoveredEvent.biomarker !== 'ALL' && (
+                              <span className="text-slate-400">
+                                &bull; {hoveredEvent.biomarker}
+                              </span>
+                            )}
                           </p>
                           {hoveredEvent.notes && (
                             <p className="mt-1.5 border-t border-slate-100 pt-1.5 text-[11px] leading-snug text-slate-600">
@@ -1625,6 +1640,7 @@ export default function Dashboard() {
         isOpen={eventsModalOpen}
         onClose={() => setEventsModalOpen(false)}
         events={healthEvents}
+        biomarkers={tests.map((t) => t.testName)}
         onEventCreated={handleEventCreated}
         onEventDeleted={handleEventDeleted}
       />

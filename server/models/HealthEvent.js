@@ -30,6 +30,11 @@ const healthEventSchema = new mongoose.Schema({
     maxlength: [200, 'Notes must be 200 characters or fewer'],
     default: '',
   },
+  biomarker: {
+    type: String,
+    trim: true,
+    default: 'ALL',
+  },
   createdAt: {
     type: Date,
     default: Date.now,

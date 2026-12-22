@@ -18,6 +18,7 @@ function serializeEvent(event) {
     title: event.title,
     category: event.category,
     notes: event.notes || '',
+    biomarker: event.biomarker || 'ALL',
     createdAt: event.createdAt,
   };
 }
@@ -42,7 +43,7 @@ router.get('/', async (req, res) => {
 // POST /api/events — validate and save a new event for req.user.id
 router.post('/', async (req, res) => {
   try {
-    const { date, title, category, notes } = req.body ?? {};
+    const { date, title, category, notes, biomarker } = req.body ?? {};
 
     if (!date) {
       return res.status(400).json({ message: 'Event date is required.' });
@@ -75,12 +76,16 @@ router.post('/', async (req, res) => {
       return res.status(400).json({ message: 'Notes must be 200 characters or fewer.' });
     }
 
+    const cleanedBiomarker =
+      typeof biomarker === 'string' && biomarker.trim() !== '' ? biomarker.trim() : 'ALL';
+
     const created = await HealthEvent.create({
       userId: req.user.id,
       date: parsedDate,
       title: cleanedTitle,
       category: cleanedCategory,
       notes: cleanedNotes,
+      biomarker: cleanedBiomarker,
     });
 
     return res.status(201).json(serializeEvent(created));
